@@ -1,5 +1,7 @@
 name: build-f2fs-resize
 on:
+  push:
+    branches: [ci/f2fs-resize]
   workflow_dispatch:
 jobs:
   build:
