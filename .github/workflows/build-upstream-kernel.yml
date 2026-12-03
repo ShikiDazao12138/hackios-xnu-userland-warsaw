@@ -1,0 +1,120 @@
+name: Build upstream XNU kernel
+
+on:
+  push:
+    branches: [ci/upstream-kernel]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: patches/v023-warsaw
+
+      - name: Select Xcode 26.3
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos -find iig
+
+      - name: Configure tools
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          command -v gmake || brew install make
+          command -v unifdef || brew install unifdef
+          if ! command -v nproc >/dev/null 2>&1; then
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee /opt/homebrew/bin/nproc >/dev/null
+            sudo chmod +x /opt/homebrew/bin/nproc
+          fi
+          echo "nproc=$(nproc) gmake=$(gmake --version | head -1)"
+
+      - name: Clone upstream at HEAD and append kmem patch
+        env:
+          UPSTREAM_REF: d6ad68b5ccc018ff95178a6fac2816ddcb197224
+        run: |
+          set -euo pipefail
+          git init -q /tmp/k
+          git -C /tmp/k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C /tmp/k fetch -q --depth 1 origin "$UPSTREAM_REF"
+          git -C /tmp/k checkout -q FETCH_HEAD
+          echo "upstream HEAD: $(git -C /tmp/k rev-parse HEAD)"
+          cp "$GITHUB_WORKSPACE/patches/v023-warsaw/83-osfmk%vm%vm_kern.c.patch" \
+             /tmp/k/xnu26/patches/86-warsaw-kmem-shared.patch
+          printf '86-warsaw-kmem-shared.patch\n' >> /tmp/k/xnu26/patches/series
+          echo "series tail:"; tail -3 /tmp/k/xnu26/patches/series
+
+      - name: Fetch xnu-12377.121.6 and apply all patches
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/apply.sh
+          D=/tmp/k/xnu-src/xnu-12377.121.6
+          grep -n "warsaw: GPU BOs" "$D/osfmk/vm/vm_kern.c"
+
+      - name: Dependencies stage1 + availability.pl
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/deps-macos.sh --stage1
+          AP=/tmp/k/xnu-deps/26/sdk/iPhoneOS.sdk/usr/local/libexec/availability.pl
+          [ -x "$AP" ] || { echo "::error::missing availability.pl"; exit 1; }
+          HOST_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          sudo mkdir -p "$HOST_SDK/usr/local/libexec"
+          sudo cp -f "$AP" "$HOST_SDK/usr/local/libexec/"
+          ls -l "$HOST_SDK/usr/local/libexec/availability.pl"
+
+      - name: Export headers + stage2 libs
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/build-macos.sh exporthdrs installhdrs
+          bash xnu26/deps-macos.sh --stage2
+
+      - name: Build ath12k (WCN7850)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash tools/mk-ath12k.sh 2>&1 | tail -40
+          LX=/tmp/k/xnu-deps/build/ath12k/out/ath12k.o
+          [ -f "$LX" ] || { echo "::error::missing ath12k.o"; exit 1; }
+          ls -la "$LX"
+
+      - name: Build XNU pass 1
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash xnu26/build-macos.sh 2>&1 | tail -60
+
+      - name: QMI header + rebuild pass 2
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tail -30
+          H=$(find /tmp/k/xnu-src -name 'annibale_wlfw_ath12k.h' | head -1)
+          [ -n "$H" ] || { echo "::error::missing annibale_wlfw_ath12k.h"; exit 1; }
+          ls -la "$H"
+          find /tmp/k/xnu-src/xnu-12377.121.6/bsd -name 'mhi_pcie_wlfw.c' -exec touch {} +
+          time bash xnu26/build-macos.sh 2>&1 | tail -60
+          K=$(find /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj -maxdepth 3 -name 'mach.development.bcm2837' -type f | head -1)
+          [ -n "$K" ] || { echo "::error::missing mach.development.bcm2837"; exit 1; }
+          ls -la "$K"
+          shasum -a 256 "$K"
+          echo "iris strings: $(strings -a "$K" | grep -c 'iris:' || true)"
+          echo "ath12k strings: $(strings -a "$K" | grep -c 'ath12k' || true)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-upstream
+          path: /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj/**/mach.development.bcm2837
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 30
