@@ -10,17 +10,23 @@ permissions:
 
 jobs:
   kernel:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: patches/v023-warsaw
 
-      - name: Select Xcode 26.3
+      - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app
-          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          for v in 26.6 26.5 26.4 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$v.app"
+              echo "using Xcode $v"
+              break
+            fi
+          done
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos -find iig
