@@ -1,0 +1,30 @@
+name: build-f2fs-resize
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: iola1999/hackios-xnu-kernel
+          ref: k90-port
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          clang --version
+      - name: Build static arm64 tools
+        run: |
+          set -euo pipefail
+          cd tools/android
+          bash build.sh
+          file f2fs-resize
+          sha256sum f2fs-resize blkpg-tool
+      - uses: actions/upload-artifact@v4
+        with:
+          name: f2fs-tools
+          path: |
+            tools/android/f2fs-resize
+            tools/android/blkpg-tool
+          if-no-files-found: error
