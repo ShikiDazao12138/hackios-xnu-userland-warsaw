@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   kernel:
-    runs-on: macos-15
-    timeout-minutes: 180
+    runs-on: macos-26-intel
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
