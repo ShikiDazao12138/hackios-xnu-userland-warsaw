@@ -33,15 +33,20 @@ jobs:
 
       - name: Configure tools
         run: |
+          set -euo pipefail
           git config --global core.autocrlf false
           git config --global core.eol lf
-          command -v gmake || brew install make
-          command -v unifdef || brew install unifdef
-          if ! command -v nproc >/dev/null 2>&1; then
-            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee /opt/homebrew/bin/nproc >/dev/null
-            sudo chmod +x /opt/homebrew/bin/nproc
+          brew install make bison flex || true
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          BP=$(brew --prefix)
+          if [ ! -x "$BP/bin/nproc" ]; then
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee "$BP/bin/nproc" >/dev/null
+            sudo chmod +x "$BP/bin/nproc"
           fi
-          echo "nproc=$(nproc) gmake=$(gmake --version | head -1)"
+          echo "brew prefix=$BP"
+          export PATH="$(brew --prefix make)/libexec/gnubin:$BP/bin:$PATH"
+          command -v gmake && gmake --version | head -1
+          command -v nproc && nproc
 
       - name: Clone upstream at HEAD and append kmem patch
         env:
