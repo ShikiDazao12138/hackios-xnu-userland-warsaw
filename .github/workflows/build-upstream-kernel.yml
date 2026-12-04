@@ -62,21 +62,14 @@ jobs:
              /tmp/k/xnu26/patches/86-warsaw-kmem-shared.patch
           printf '86-warsaw-kmem-shared.patch\n' >> /tmp/k/xnu26/patches/series
           echo "series tail:"; tail -3 /tmp/k/xnu26/patches/series
-      - name: Enable DPU upscaling (warsaw 1206x2622 -> 1280x2772)
+
+      - name: Apply fan shifter patch (K90 Ultra xiaomi_fan)
         run: |
           set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-dpu-upscale.py" /tmp/k
-      - name: Enable Dynamic Island mask for the 1280x2772 panel
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-island-warsaw.py" /tmp/k
-      - name: Let the CPU governor use the whole level range
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-cpufreq-full-range.py" /tmp/k
-
-
-
+          cd /tmp/k
+          git apply -p1 "$GITHUB_WORKSPACE/patches/v023-warsaw/87-fan-shifter.patch"
+          echo "patched:"; grep -n "fan_shifter\|annibale_fan_shifter_enable" \
+            xnu/files/bsd/dev/annibale/annibale_battery.c | head -5
 
       - name: Fetch xnu-12377.121.6 and apply all patches
         run: |

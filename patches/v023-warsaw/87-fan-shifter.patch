@@ -1,0 +1,49 @@
+diff --git a/xnu/files/bsd/dev/annibale/annibale_battery.c b/xnu/files/bsd/dev/annibale/annibale_battery.c
+index 26adc41..0d24c57 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_battery.c
++++ b/xnu/files/bsd/dev/annibale/annibale_battery.c
+@@ -1166,6 +1166,31 @@ battery_thread(__unused void *parameter, __unused wait_result_t result)
+ 	thread_terminate(current_thread());
+ }
+ 
++/* K90 Ultra (warsaw): the xiaomi_fan dtb node (fragment@54) drives the fan's shifter rail from
++ * TLMM GPIO 22 (fan_shifter_en_default: gpio22, output-low by default). The fan's PWM input comes
++ * from PM8550's LPG channel 2 (pm8350c-pwm, pwms = <&led_controller 2 ...>), which this kernel
++ * cannot reach without an SPMI stack. Raising the shifter is the part GPIO can do alone: with it
++ * enabled the fan may run at full speed if its PWM input idles high. Gated by boot-arg fan_shifter=1
++ * so the default boot path is unchanged. */
++static void
++annibale_fan_shifter_enable(void)
++{
++	vm_offset_t tlmm = ml_io_map(0x0f100000UL, 0x00150000UL);
++
++	if (tlmm == 0) {
++		printf("fan: failed to map TLMM\n");
++		return;
++	}
++	volatile uint32_t *cfg = (volatile uint32_t *)(tlmm + 0x1000UL * 22UL);
++	volatile uint32_t *io = (volatile uint32_t *)(tlmm + 0x1000UL * 22UL + 4UL);
++	uint32_t value = *cfg;
++
++	*io = 2u;
++	*cfg = (value & ~0x3ffu) | (1u << 9) | (2u << 6);
++	__builtin_arm_dsb(0xf);
++	printf("fan: shifter_en GPIO 22 driven high\n");
++}
++
+ void
+ annibale_battery_init(void)
+ {
+@@ -1181,6 +1206,12 @@ annibale_battery_init(void)
+ 	if (reg[0] != 0x15c00000 || reg[2] != 0x15c80000 || reg[3] != 0x200000) { return; }
+ 	annibale_ipa_init();
+ 	annibale_modem_init();
++	{
++		uint32_t fan = 0;
++		if (PE_parse_boot_argn("fan_shifter", &fan, sizeof(fan)) && fan) {
++			annibale_fan_shifter_enable();
++		}
++	}
+ 	/* batteryintelligenced aborts without an AppleSMC service to enumerate keys from, and again
+ 	 * when its first XPC activity finds no IOPMPowerSource (readings start seconds later) */
+ 	if (!AnnibaleSMCStart()) { printf("battery: the AppleSMC stub failed to register\n"); }
