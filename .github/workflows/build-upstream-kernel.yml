@@ -70,6 +70,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-island-warsaw.py" /tmp/k
+      - name: Let the CPU governor use the whole level range
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-cpufreq-full-range.py" /tmp/k
+
 
 
 
