@@ -66,6 +66,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-dpu-upscale.py" /tmp/k
+      - name: Enable Dynamic Island mask for the 1280x2772 panel
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-island-warsaw.py" /tmp/k
+
 
 
       - name: Fetch xnu-12377.121.6 and apply all patches
