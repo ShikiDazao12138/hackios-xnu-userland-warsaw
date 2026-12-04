@@ -62,6 +62,11 @@ jobs:
              /tmp/k/xnu26/patches/86-warsaw-kmem-shared.patch
           printf '86-warsaw-kmem-shared.patch\n' >> /tmp/k/xnu26/patches/series
           echo "series tail:"; tail -3 /tmp/k/xnu26/patches/series
+      - name: Enable DPU upscaling (warsaw 1206x2622 -> 1280x2772)
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-dpu-upscale.py" /tmp/k
+
 
       - name: Fetch xnu-12377.121.6 and apply all patches
         run: |
