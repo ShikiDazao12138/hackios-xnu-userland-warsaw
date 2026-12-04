@@ -71,6 +71,13 @@ jobs:
           echo "patched:"; grep -n "fan_shifter\|annibale_fan_shifter_enable" \
             xnu/files/bsd/dev/annibale/annibale_battery.c | head -5
 
+      - name: Apply island cached-row patch
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          git apply -p1 "$GITHUB_WORKSPACE/patches/v023-warsaw/88-island-cached-row.patch"
+          echo "patched:"; grep -n "cached row" xnu/files/iokit/Kernel/MiniFramebufferRows.inc | head -3
+
       - name: Fetch xnu-12377.121.6 and apply all patches
         run: |
           set -euo pipefail

@@ -1,0 +1,33 @@
+diff --git a/xnu/files/iokit/Kernel/MiniFramebufferRows.inc b/xnu/files/iokit/Kernel/MiniFramebufferRows.inc
+index efb5c18..a34c1ea 100644
+--- a/xnu/files/iokit/Kernel/MiniFramebufferRows.inc
++++ b/xnu/files/iokit/Kernel/MiniFramebufferRows.inc
+@@ -198,8 +198,26 @@ IOMobileFramebuffer::islandCovers(int32_t x0, int32_t y0, int32_t x1, int32_t y1
+ void
+ IOMobileFramebuffer::islandPanel(void)
+ {
+-	for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
+-		fb_island_row(&fIsland, y, (uint32_t *) (void *) (fBase + (size_t) y * fRowBytes), false);
++	/* fBase is write-combined: reading a pixel of it back is a DRAM round trip, so a pixel at a
++	 * time (what fb_island_row does in place) costs about 15 ms a frame once an app opens and the
++	 * frame turns into several layers. Dim the island in a cached row instead and write each row
++	 * back whole: one burst read and one burst write per row, as the DPU-scaled path does. */
++	uint32_t *row = NULL;
++
++	if (fIsland.h > 0 && fRowBytes > 0) {
++		row = (uint32_t *) IONew(uint8_t, (size_t) fRowBytes);
++	}
++	if (row != NULL) {
++		for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
++			memcpy(row, fBase + (size_t) y * fRowBytes, (size_t) fRowBytes);
++			fb_island_row(&fIsland, y, row, false);
++			memcpy(fBase + (size_t) y * fRowBytes, row, (size_t) fRowBytes);
++		}
++		IODelete(row, uint8_t, (size_t) fRowBytes);
++	} else {
++		for (int32_t y = fIsland.y0; y < fIsland.y0 + fIsland.h; y++) {
++			fb_island_row(&fIsland, y, (uint32_t *) (void *) (fBase + (size_t) y * fRowBytes), false);
++		}
+ 	}
+ 	fIslandFresh = false;
+ }
