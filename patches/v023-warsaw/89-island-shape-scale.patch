@@ -1,0 +1,32 @@
+diff --git a/xnu/files/iokit/Kernel/MiniFramebufferIsland.h b/xnu/files/iokit/Kernel/MiniFramebufferIsland.h
+index 75bf2a7..11a6c0c 100644
+--- a/xnu/files/iokit/Kernel/MiniFramebufferIsland.h
++++ b/xnu/files/iokit/Kernel/MiniFramebufferIsland.h
+@@ -92,13 +92,23 @@ fb_island_capsule_of(int64_t l, int64_t t, int64_t r, int64_t b)
+ static inline bool
+ fb_island_shape_for_display(uint32_t W, uint32_t H, struct fb_island_shape * s)
+ {
+-	int64_t x = ((int64_t) W - FB_ISLAND_WIDTH) / 2;
++	/* The geometry above is SpringBoard's for the 1206 x 2622 display (ArtworkDeviceSubType 2622).
++	 * A display of another size (the K90 Ultra's 1280 x 2772 panel, which iOS drives natively, is
++	 * 1206 x 2622 scaled by 1.06) gets the same island scaled to it, as the panel shows the whole
++	 * display. Returning false for every other size left the island unplaced: no pill at all. */
++	int64_t iw;
++	int64_t x;
+ 
+-	if (W != FB_ISLAND_DISPLAY_WIDTH || H != FB_ISLAND_DISPLAY_HEIGHT) {
++	if (W == 0 || H == 0) {
+ 		return false;
+ 	}
+-	s->island = fb_island_capsule_of(x * FB_ISLAND_Q, (int64_t) FB_ISLAND_TOP * FB_ISLAND_Q,
+-	    (x + FB_ISLAND_WIDTH) * FB_ISLAND_Q, (int64_t) (FB_ISLAND_TOP + FB_ISLAND_HEIGHT) * FB_ISLAND_Q);
++	iw = (int64_t) FB_ISLAND_WIDTH * (int64_t) W / (int64_t) FB_ISLAND_DISPLAY_WIDTH;
++	x = ((int64_t) W - iw) / 2;
++	s->island = fb_island_capsule_of(x * FB_ISLAND_Q,
++	    (int64_t) FB_ISLAND_TOP * (int64_t) H * FB_ISLAND_Q / (int64_t) FB_ISLAND_DISPLAY_HEIGHT,
++	    (x + iw) * FB_ISLAND_Q,
++	    (int64_t) (FB_ISLAND_TOP + FB_ISLAND_HEIGHT) * (int64_t) H * FB_ISLAND_Q /
++	        (int64_t) FB_ISLAND_DISPLAY_HEIGHT);
+ 	/* the panel shows the whole display: panel pixel edge p is at p * W / panel width of it */
+ 	s->hole = fb_island_capsule_of(
+ 	    (int64_t) FB_ISLAND_HOLE_LEFT * W * FB_ISLAND_Q / FB_ISLAND_HOLE_PANEL_WIDTH,
