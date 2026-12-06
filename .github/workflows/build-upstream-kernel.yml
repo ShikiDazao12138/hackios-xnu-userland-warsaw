@@ -50,7 +50,7 @@ jobs:
 
       - name: Clone upstream at HEAD and append kmem patch
         env:
-          UPSTREAM_REF: d6ebcc4c
+          UPSTREAM_REF: 3a77e8eb653c7dbd963e6906dda98da72abe9629
         run: |
           set -euo pipefail
           git init -q /tmp/k
