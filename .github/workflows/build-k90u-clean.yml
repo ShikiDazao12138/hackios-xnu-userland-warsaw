@@ -1,0 +1,147 @@
+name: Build K90U kernel (upstream HEAD + pcie_pins)
+
+# Clean rebuild: annibale upstream HEAD (218e9383, the 12 GiB GPU window fix)
+# plus the only board change the K90 Ultra actually needs -- pcie_pins=154h
+# for the 5 GHz low band. No kmem/GPU-OOM patch: upstream already fixed that
+# properly, and stacking the old one is what broke the 12-09 build.
+
+on:
+  push:
+    branches: [ci/k90u-clean]
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'iola1999/hackios-xnu-kernel commit or branch'
+        required: false
+        default: '218e93835b82b13471b77fd8039ce21e126c871b'
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: patches
+
+      - name: Select Xcode 26.3
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos -find iig
+
+      - name: Configure git LF and tools (gmake / unifdef / nproc)
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          command -v gmake || brew install make
+          command -v unifdef || brew install unifdef
+          if ! command -v nproc >/dev/null 2>&1; then
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee /opt/homebrew/bin/nproc >/dev/null
+            sudo chmod +x /opt/homebrew/bin/nproc
+          fi
+          echo "nproc=$(nproc) gmake=$(gmake --version | head -1)"
+
+      - name: Clone upstream hackios-xnu-kernel and apply K90U board patch
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || '218e93835b82b13471b77fd8039ce21e126c871b' }}
+        run: |
+          set -euo pipefail
+          git init -q /tmp/k
+          git -C /tmp/k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C /tmp/k fetch -q --depth 1 origin "$UPSTREAM_REF"
+          git -C /tmp/k checkout -q FETCH_HEAD
+          echo "upstream kernel HEAD: $(git -C /tmp/k rev-parse HEAD)"
+
+          # The only board change: TLMM 154 an output before the card powers.
+          python3 "$GITHUB_WORKSPACE/patches/k90u-board/apply-pcie-pins.py" /tmp/k
+
+      - name: Fetch xnu-12377.121.6 and apply all patches
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/apply.sh
+          D=/tmp/k/xnu-src/xnu-12377.121.6
+          grep -n "12 GiB" "$D/osfmk/vm/vm_kern.c" || echo "note: no 12 GiB marker in vm_kern.c"
+          grep -n "pcie_pins" "$D/bsd/dev/mhi/mhi_pcie_power.c"
+
+      - name: Dependencies stage1 + availability.pl
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/deps-macos.sh --stage1
+          AP=/tmp/k/xnu-deps/26/sdk/iPhoneOS.sdk/usr/local/libexec/availability.pl
+          [ -x "$AP" ] || { echo "::error::missing availability.pl"; exit 1; }
+          HOST_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          sudo mkdir -p "$HOST_SDK/usr/local/libexec" 2>/dev/null || mkdir -p "$HOST_SDK/usr/local/libexec"
+          sudo cp -f "$AP" "$HOST_SDK/usr/local/libexec/availability.pl"
+
+      - name: Export headers + stage2 libs
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/build-macos.sh exporthdrs installhdrs
+          bash xnu26/deps-macos.sh --stage2
+
+      - name: Build ath12k (WCN7850 Wi-Fi driver)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash tools/mk-ath12k.sh 2>&1 | tee "$RUNNER_TEMP/ath12k.log"
+          LX=/tmp/k/xnu-deps/build/ath12k/out/ath12k.o
+          [ -f "$LX" ] || { echo "::error::missing ath12k.o"; exit 1; }
+          ls -la "$LX"
+
+      - name: Build XNU kernel (pass 1)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash xnu26/build-macos.sh 2>&1 | tee "$RUNNER_TEMP/kernel1.log"
+
+      - name: Generate ath12k QMI header and rebuild (pass 2)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tee "$RUNNER_TEMP/qmi.log"
+          H=$(find /tmp/k/xnu-src -name 'annibale_wlfw_ath12k.h' | head -1)
+          [ -n "$H" ] || { echo "::error::missing annibale_wlfw_ath12k.h"; exit 1; }
+          ls -la "$H"
+          touch /tmp/k/xnu-src/xnu-12377.121.6/bsd/dev/mhi/mhi_pcie_wlfw.c 2>/dev/null || \
+            find /tmp/k/xnu-src/xnu-12377.121.6/bsd -name 'mhi_pcie_wlfw.c' -exec touch {} +
+          time bash xnu26/build-macos.sh 2>&1 | tee "$RUNNER_TEMP/kernel2.log"
+          K=$(find /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj -maxdepth 3 -name 'mach.development.bcm2837' -type f | head -1)
+          [ -n "$K" ] || { echo "::error::missing mach.development.bcm2837"; exit 1; }
+          ls -la "$K"
+          shasum -a 256 "$K"
+          echo "ath12k strings: $(strings -a "$K" | grep -c 'ath12k' || true)"
+          echo "pcie_pins strings: $(strings -a "$K" | grep -c 'pcie_pins' || true)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-k90u-clean
+          path: /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj/**/mach.development.bcm2837
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 30
+
+      - name: Write diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          set +e
+          {
+            echo "run: $GITHUB_RUN_ID time: $(date -u)"
+            for L in "$RUNNER_TEMP"/ath12k.log "$RUNNER_TEMP"/kernel1.log "$RUNNER_TEMP"/qmi.log "$RUNNER_TEMP"/kernel2.log; do
+              [ -f "$L" ] || continue
+              echo "=== $(basename "$L") ==="
+              grep -n -iE "error:|FAILED|undefined|No such file" "$L" | tail -80
+              tail -100 "$L"
+            done
+          } > "$RUNNER_TEMP/last-failure.txt" 2>&1
+          echo "=== tail ==="
+          tail -120 "$RUNNER_TEMP/last-failure.txt"
