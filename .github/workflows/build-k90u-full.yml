@@ -123,7 +123,7 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/k
-          bash tools/mk-ath12k.sh 2>&1 | tail -40
+          bash tools/mk-ath12k.sh 2>&1 | tee "$RUNNER_TEMP/ath12k.log" | tail -40
           LX=/tmp/k/xnu-deps/build/ath12k/out/ath12k.o
           [ -f "$LX" ] || { echo "::error::missing ath12k.o"; exit 1; }
           ls -la "$LX"
@@ -132,18 +132,18 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/k
-          time bash xnu26/build-macos.sh 2>&1 | tail -60
+          time bash xnu26/build-macos.sh 2>&1 | tee "$RUNNER_TEMP/kernel1.log" | tail -60
 
       - name: QMI header + rebuild pass 2
         run: |
           set -euo pipefail
           cd /tmp/k
-          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tail -30
+          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tee "$RUNNER_TEMP/qmi.log" | tail -30
           H=$(find /tmp/k/xnu-src -name 'annibale_wlfw_ath12k.h' | head -1)
           [ -n "$H" ] || { echo "::error::missing annibale_wlfw_ath12k.h"; exit 1; }
           ls -la "$H"
           find /tmp/k/xnu-src/xnu-12377.121.6/bsd -name 'mhi_pcie_wlfw.c' -exec touch {} +
-          time bash xnu26/build-macos.sh 2>&1 | tail -60
+          time bash xnu26/build-macos.sh 2>&1 | tee "$RUNNER_TEMP/kernel2.log" | tail -60
           K=$(find /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj -maxdepth 3 -name 'mach.development.bcm2837' -type f | head -1)
           [ -n "$K" ] || { echo "::error::missing mach.development.bcm2837"; exit 1; }
           ls -la "$K"
