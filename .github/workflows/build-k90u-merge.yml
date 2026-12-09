@@ -1,0 +1,179 @@
+name: Build K90U kernel (upstream 218e9383 minus 4 osfmk files)
+
+# Goal: 12-08 HEAD (all its fixes, incl. the 12 GiB GPU VA window) on the K90 Ultra.
+#
+# HEAD panics in minicrypto's sha384 self-test on this phone. The whole diff from the
+# known-good d6ad68b5 (12-03) touches 284 files, but only four of them sit on the
+# EARLY_BOOT path where minicrypto runs:
+#     xnu/files/osfmk/arm64/{gic_v3_irq.c, loader_return.c, psci_smp.c, psci_smp.h}
+# This build takes HEAD and puts those four back to their d6ad68b5 text. If the panic
+# goes away, the regression is one of them; if not, the cause is elsewhere.
+#
+# No kmem patch here: HEAD already carries the 12 GiB GPU VA fix, and stacking the old
+# kmem patch on top of it is exactly what broke the 12-09 v027 build.
+
+on:
+  push:
+    branches: [ci/k90u-merge]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: patches
+
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          for v in 26.6 26.5 26.4 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$v.app"
+              echo "using Xcode $v"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos -find iig
+
+      - name: Configure tools
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          brew install make bison flex || true
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          BP=$(brew --prefix)
+          if [ ! -x "$BP/bin/nproc" ]; then
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee "$BP/bin/nproc" >/dev/null
+            sudo chmod +x "$BP/bin/nproc"
+          fi
+          echo "brew prefix=$BP"
+
+      - name: Clone HEAD and restore the four EARLY_BOOT files from d6ad68b5
+        env:
+          HEAD_REF: 218e93835b82b13471b77fd8039ce21e126c871b
+          BASE_REF: d6ad68b5ccc018ff95178a6fac2816ddcb197224
+        run: |
+          set -euo pipefail
+          git init -q /tmp/k
+          git -C /tmp/k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C /tmp/k fetch -q --depth 1 origin "$HEAD_REF"
+          git -C /tmp/k checkout -q FETCH_HEAD
+          echo "HEAD: $(git -C /tmp/k rev-parse HEAD)"
+
+          git init -q /tmp/base
+          git -C /tmp/base remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C /tmp/base fetch -q --depth 1 origin "$BASE_REF"
+          git -C /tmp/base checkout -q FETCH_HEAD
+          echo "BASE: $(git -C /tmp/base rev-parse HEAD)"
+
+          for f in gic_v3_irq.c loader_return.c psci_smp.c psci_smp.h; do
+            cp "/tmp/base/xnu/files/osfmk/arm64/$f" "/tmp/k/xnu/files/osfmk/arm64/$f"
+            echo "restored $f: $(wc -c < "/tmp/k/xnu/files/osfmk/arm64/$f") bytes"
+          done
+          echo "--- diff check (must be identical to BASE) ---"
+          for f in gic_v3_irq.c loader_return.c psci_smp.c psci_smp.h; do
+            if cmp -s "/tmp/base/xnu/files/osfmk/arm64/$f" "/tmp/k/xnu/files/osfmk/arm64/$f"; then
+              echo "  $f: identical"
+            else
+              echo "::error::$f differs after copy"; exit 1
+            fi
+          done
+
+      - name: Board patches (DPU upscale, island, cpufreq, pcie_pins)
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-dpu-upscale.py" /tmp/k
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-island-warsaw.py" /tmp/k
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-cpufreq-full-range.py" /tmp/k
+          python3 "$GITHUB_WORKSPACE/patches/k90u-board/apply-pcie-pins.py" /tmp/k
+
+      - name: Fetch xnu-12377.121.6 and apply all patches
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/apply.sh
+          D=/tmp/k/xnu-src/xnu-12377.121.6
+          grep -n "pcie_pins" "$D/bsd/dev/mhi/mhi_pcie_power.c"
+          echo "--- kmem patch must NOT be present ---"
+          if grep -q "warsaw: GPU BOs" "$D/osfmk/vm/vm_kern.c"; then
+            echo "::error::kmem patch present but must not be"; exit 1
+          fi
+          echo "ok: no kmem patch"
+
+      - name: Dependencies stage1 + availability.pl
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/deps-macos.sh --stage1
+          AP=/tmp/k/xnu-deps/26/sdk/iPhoneOS.sdk/usr/local/libexec/availability.pl
+          [ -x "$AP" ] || { echo "::error::missing availability.pl"; exit 1; }
+          HOST_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          sudo mkdir -p "$HOST_SDK/usr/local/libexec"
+          sudo cp -f "$AP" "$HOST_SDK/usr/local/libexec/"
+
+      - name: Export headers + stage2 libs
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/build-macos.sh exporthdrs installhdrs
+          bash xnu26/deps-macos.sh --stage2
+
+      - name: Build ath12k (WCN7850)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash tools/mk-ath12k.sh 2>&1 | tail -40
+          LX=/tmp/k/xnu-deps/build/ath12k/out/ath12k.o
+          [ -f "$LX" ] || { echo "::error::missing ath12k.o"; exit 1; }
+
+      - name: Build XNU pass 1
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash xnu26/build-macos.sh 2>&1 | tail -80
+
+      - name: QMI header + rebuild pass 2
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tail -30
+          H=$(find /tmp/k/xnu-src -name 'annibale_wlfw_ath12k.h' | head -1)
+          [ -n "$H" ] || { echo "::error::missing annibale_wlfw_ath12k.h"; exit 1; }
+          find /tmp/k/xnu-src/xnu-12377.121.6/bsd -name 'mhi_pcie_wlfw.c' -exec touch {} +
+          time bash xnu26/build-macos.sh 2>&1 | tail -80
+          K=$(find /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj -maxdepth 3 -name 'mach.development.bcm2837' -type f | head -1)
+          [ -n "$K" ] || { echo "::error::missing mach.development.bcm2837"; exit 1; }
+          ls -la "$K"; shasum -a 256 "$K"
+          echo "pcie_pins strings: $(strings -a "$K" | grep -c 'pcie_pins' || true)"
+          echo "ath12k strings: $(strings -a "$K" | grep -c 'ath12k' || true)"
+          echo "12 GiB marker in Binary: $(strings -a "$K" | grep -c '12 GiB' || true)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-k90u-merge
+          path: /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj/**/mach.development.bcm2837
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 30
+
+      - name: Write diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          set +e
+          {
+            echo "run: $GITHUB_RUN_ID time: $(date -u)"
+            git -C /tmp/k rev-parse HEAD 2>/dev/null
+            grep -n "pcie_pins" /tmp/k/xnu/files/bsd/dev/mhi/mhi_pcie_power.c 2>/dev/null | head -3
+            grep -c "12 GiB" /tmp/k/xnu/files/bsd/dev/adreno8/adreno8_private.h 2>/dev/null
+          } > "$RUNNER_TEMP/last-failure.txt" 2>&1
+          tail -60 "$RUNNER_TEMP/last-failure.txt"
