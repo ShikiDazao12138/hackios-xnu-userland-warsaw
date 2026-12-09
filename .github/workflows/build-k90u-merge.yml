@@ -57,7 +57,7 @@ jobs:
           fi
           echo "brew prefix=$BP"
 
-      - name: Clone HEAD and restore the four EARLY_BOOT files from d6ad68b5
+      - name: Clone HEAD and restore psci_smp.c from d6ad68b5
         env:
           HEAD_REF: 218e93835b82b13471b77fd8039ce21e126c871b
           BASE_REF: d6ad68b5ccc018ff95178a6fac2816ddcb197224
@@ -75,18 +75,11 @@ jobs:
           git -C /tmp/base checkout -q FETCH_HEAD
           echo "BASE: $(git -C /tmp/base rev-parse HEAD)"
 
-          for f in gic_v3_irq.c loader_return.c psci_smp.c psci_smp.h; do
-            cp "/tmp/base/xnu/files/osfmk/arm64/$f" "/tmp/k/xnu/files/osfmk/arm64/$f"
-            echo "restored $f: $(wc -c < "/tmp/k/xnu/files/osfmk/arm64/$f") bytes"
-          done
-          echo "--- diff check (must be identical to BASE) ---"
-          for f in gic_v3_irq.c loader_return.c psci_smp.c psci_smp.h; do
-            if cmp -s "/tmp/base/xnu/files/osfmk/arm64/$f" "/tmp/k/xnu/files/osfmk/arm64/$f"; then
-              echo "  $f: identical"
-            else
-              echo "::error::$f differs after copy"; exit 1
-            fi
-          done
+          # gic_v3_irq.c cannot go back: 12-08 added four functions other drivers link against.
+          # loader_return.c is the kernel-exit path, not the boot path.
+          # psci_smp.c is the only suspect left: restore it, then append back the one new
+          # function that loader_return.c calls, so the link still resolves.
+          python3 "$GITHUB_WORKSPACE/patches/k90u-board/merge-psci.py" /tmp/k /tmp/base
 
       - name: Board patches (DPU upscale, island, cpufreq, pcie_pins)
         run: |
