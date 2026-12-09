@@ -1,0 +1,175 @@
+name: Build K90U kernel (island final + pcie_pins)
+
+# The 12-04 "灵动岛最终版" recipe -- upstream d6ad68b5 with the four warsaw patches that
+# build was verified with -- plus pcie_pins=154h for the 5 GHz low band.
+#
+# Why d6ad68b5 and not HEAD (218e9383): HEAD carries the 12 GiB GPU VA fix, and stacking the
+# 83 kmem patch on top of it panics in minicrypto's sha384 self-test before the desktop starts.
+# d6ad68b5 predates that fix, so the kmem patch is required here and the combination is the
+# one that actually boots on this phone.
+
+on:
+  push:
+    branches: [ci/k90u-full]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    runs-on: macos-26-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: patches
+
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          for v in 26.6 26.5 26.4 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$v.app"
+              echo "using Xcode $v"
+              break
+            fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos -find iig
+
+      - name: Configure tools
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          brew install make bison flex || true
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          BP=$(brew --prefix)
+          if [ ! -x "$BP/bin/nproc" ]; then
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee "$BP/bin/nproc" >/dev/null
+            sudo chmod +x "$BP/bin/nproc"
+          fi
+          echo "brew prefix=$BP"
+          export PATH="$(brew --prefix make)/libexec/gnubin:$BP/bin:$PATH"
+          command -v gmake && gmake --version | head -1
+          command -v nproc && nproc
+
+      - name: Clone upstream d6ad68b5 and append kmem patch
+        env:
+          UPSTREAM_REF: d6ad68b5ccc018ff95178a6fac2816ddcb197224
+        run: |
+          set -euo pipefail
+          git init -q /tmp/k
+          git -C /tmp/k remote add origin https://github.com/iola1999/hackios-xnu-kernel.git
+          git -C /tmp/k fetch -q --depth 1 origin "$UPSTREAM_REF"
+          git -C /tmp/k checkout -q FETCH_HEAD
+          echo "upstream HEAD: $(git -C /tmp/k rev-parse HEAD)"
+          cp "$GITHUB_WORKSPACE/patches/v023-warsaw/83-osfmk%vm%vm_kern.c.patch" \
+             /tmp/k/xnu26/patches/86-warsaw-kmem-shared.patch
+          printf '86-warsaw-kmem-shared.patch\n' >> /tmp/k/xnu26/patches/series
+          echo "series tail:"; tail -3 /tmp/k/xnu26/patches/series
+
+      - name: Enable DPU upscaling (warsaw 1206x2622 -> 1280x2772)
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-dpu-upscale.py" /tmp/k
+
+      - name: Enable Dynamic Island mask for the 1280x2772 panel
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-island-warsaw.py" /tmp/k
+
+      - name: Let the CPU governor use the whole level range
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-cpufreq-full-range.py" /tmp/k
+
+      - name: Add pcie_pins for the 5 GHz low band
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/patches/k90u-board/apply-pcie-pins.py" /tmp/k
+
+      - name: Fetch xnu-12377.121.6 and apply all patches
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/apply.sh
+          D=/tmp/k/xnu-src/xnu-12377.121.6
+          grep -n "warsaw: GPU BOs" "$D/osfmk/vm/vm_kern.c"
+          grep -n "pcie_pins" "$D/bsd/dev/mhi/mhi_pcie_power.c"
+
+      - name: Dependencies stage1 + availability.pl
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/deps-macos.sh --stage1
+          AP=/tmp/k/xnu-deps/26/sdk/iPhoneOS.sdk/usr/local/libexec/availability.pl
+          [ -x "$AP" ] || { echo "::error::missing availability.pl"; exit 1; }
+          HOST_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          sudo mkdir -p "$HOST_SDK/usr/local/libexec"
+          sudo cp -f "$AP" "$HOST_SDK/usr/local/libexec/"
+          ls -l "$HOST_SDK/usr/local/libexec/availability.pl"
+
+      - name: Export headers + stage2 libs
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash xnu26/build-macos.sh exporthdrs installhdrs
+          bash xnu26/deps-macos.sh --stage2
+
+      - name: Build ath12k (WCN7850)
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          bash tools/mk-ath12k.sh 2>&1 | tail -40
+          LX=/tmp/k/xnu-deps/build/ath12k/out/ath12k.o
+          [ -f "$LX" ] || { echo "::error::missing ath12k.o"; exit 1; }
+          ls -la "$LX"
+
+      - name: Build XNU pass 1
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash xnu26/build-macos.sh 2>&1 | tail -60
+
+      - name: QMI header + rebuild pass 2
+        run: |
+          set -euo pipefail
+          cd /tmp/k
+          time bash tools/mk-wlfw-ath12k.sh 2>&1 | tail -30
+          H=$(find /tmp/k/xnu-src -name 'annibale_wlfw_ath12k.h' | head -1)
+          [ -n "$H" ] || { echo "::error::missing annibale_wlfw_ath12k.h"; exit 1; }
+          ls -la "$H"
+          find /tmp/k/xnu-src/xnu-12377.121.6/bsd -name 'mhi_pcie_wlfw.c' -exec touch {} +
+          time bash xnu26/build-macos.sh 2>&1 | tail -60
+          K=$(find /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj -maxdepth 3 -name 'mach.development.bcm2837' -type f | head -1)
+          [ -n "$K" ] || { echo "::error::missing mach.development.bcm2837"; exit 1; }
+          ls -la "$K"
+          shasum -a 256 "$K"
+          echo "island strings: $(strings -a "$K" | grep -c 'island' || true)"
+          echo "pcie_pins strings: $(strings -a "$K" | grep -c 'pcie_pins' || true)"
+          echo "ath12k strings: $(strings -a "$K" | grep -c 'ath12k' || true)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-k90u-full
+          path: /tmp/k/xnu-src/xnu-12377.121.6/BUILD/obj/**/mach.development.bcm2837
+          if-no-files-found: error
+          compression-level: 9
+          retention-days: 30
+
+      - name: Write diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          set +e
+          {
+            echo "run: $GITHUB_RUN_ID time: $(date -u)"
+            echo "=== upstream head / patch checks ==="
+            git -C /tmp/k rev-parse HEAD 2>/dev/null
+            grep -n "pcie_pins" /tmp/k/xnu/files/bsd/dev/mhi/mhi_pcie_power.c 2>/dev/null | head -5
+            grep -n "warsaw: GPU BOs" /tmp/k/xnu-src/xnu-12377.121.6/osfmk/vm/vm_kern.c 2>/dev/null | head -3
+          } > "$RUNNER_TEMP/last-failure.txt" 2>&1
+          tail -80 "$RUNNER_TEMP/last-failure.txt"
