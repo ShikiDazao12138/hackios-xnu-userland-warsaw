@@ -64,7 +64,7 @@ jobs:
           print("series tail:", lines[-3:])
           '
 
-          python3 "$GITHUB_WORKSPACE/patches/v023-warsaw/apply-warsaw-gpu-oom.py" /tmp/k
+          echo "skip warsaw-gpu-oom.py: upstream 218e9383 already fixes GPU OOM (12 GiB window + TASK_NULL pageable)"
 
       - name: Fetch xnu-12377.121.6 and apply all patches
         run: |
