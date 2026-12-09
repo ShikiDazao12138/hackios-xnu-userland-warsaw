@@ -48,8 +48,11 @@ jobs:
           command -v gmake || brew install make
           command -v unifdef || brew install unifdef
           if ! command -v nproc >/dev/null 2>&1; then
-            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee /opt/homebrew/bin/nproc >/dev/null
-            sudo chmod +x /opt/homebrew/bin/nproc
+            # Intel runners put Homebrew in /usr/local, Apple Silicon in /opt/homebrew
+            BP=$(brew --prefix)
+            printf '#!/bin/sh\nsysctl -n hw.ncpu\n' | sudo tee "$BP/bin/nproc" >/dev/null
+            sudo chmod +x "$BP/bin/nproc"
+            echo "nproc installed at $BP/bin/nproc"
           fi
           echo "nproc=$(nproc) gmake=$(gmake --version | head -1)"
 
